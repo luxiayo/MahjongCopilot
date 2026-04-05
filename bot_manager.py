@@ -22,6 +22,8 @@ from common import utils
 from common.utils import FPSCounter
 from bot import Bot, get_bot
 
+from custom.notifier import GameNotifier
+
 
 METHODS_TO_IGNORE = [
     liqi.LiqiMethod.checkNetworkDelay,
@@ -56,6 +58,8 @@ class BotManager:
         self.is_loading_bot:bool = False                # is bot being loaded
         self.main_thread_exception:Exception = None     # Exception that had stopped the main thread
         self.game_exception:Exception = None            # game run time error (but does not break main thread)        
+
+        self.auto_agari_enabled = False
         
         
     def start(self):
@@ -354,6 +358,10 @@ class BotManager:
             try:
                 liqimsg = self.liqi_parser.parse(msg.content)
             except Exception as e:
+                if msg.content[0] == 0x03 and msg.content[3:] == b'\n\x00\x12\x00':
+                    return
+                elif msg.content[0] == 0x02 and b'.lq.Route.heartbeat' in msg.content:
+                    return
                 LOGGER.warning("Failed to parse liqi msg: %s\nError: %s", msg.content, e)
                 return
             liqi_id = liqimsg.get("id")
@@ -382,6 +390,10 @@ class BotManager:
                     LOGGER.info("Game Started. Game Flow ID=%s", msg.flow_id)
                     self.game_flow_id = msg.flow_id
                     self.game_state = GameState(self.bot)    # create game state with bot
+
+                    # self.game_state.notifier = GameNotifier(enable_popup=True, enable_sound=False, pause_seconds=5)
+                    self.game_state.notifier = None
+                    
                     self.game_state.input(liqimsg)      # authGame -> mjai:start_game, no reaction
                     self.game_exception = None
                     self.automation.on_enter_game()
@@ -393,6 +405,20 @@ class BotManager:
                 # Feed msg to game_state for processing with AI bot
                 LOGGER.debug('Game msg: %s', str(liqimsg))
                 reaction = self.game_state.input(liqimsg)
+
+                # try:
+                if liqimsg['method'] == '.lq.ActionPrototype':
+                    if liqimsg['data']['name'] == 'ActionNewRound':
+                        self.auto_agari_enabled = False
+                    elif self.auto_agari_enabled == False:
+                        bakaze = self.game_state.kyoku_state.bakaze
+                        kyoku = self.game_state.kyoku_state.kyoku
+                        if bakaze == 'E' or (bakaze == 'S' and kyoku <= 2):
+                            self._enable_auto_agari()
+                        self.auto_agari_enabled = True
+                # except Exception:
+                #     pass
+
                 if reaction:
                     self._do_automation(reaction)
                 else:
@@ -418,6 +444,9 @@ class BotManager:
                 self.automation.automate_send_emoji()
         else:           # move mouse around randomly
             self.automation.automate_idle_mouse_move(0.05)
+    
+    def _enable_auto_agari(self):
+        self.automation.automate_enable_auto_agari()
         
     def _process_end_game(self):
         # End game processes
