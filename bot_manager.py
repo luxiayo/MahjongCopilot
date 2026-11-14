@@ -130,6 +130,12 @@ class BotManager:
         """ Start the browser thread, open browser window """
         ms_url = self.st.ms_url
         proxy = self.mitm_server.proxy_str
+        # mitm server runs in its own thread and sets proxy_str when ready;
+        # auto_launch_browser may reach here before that, wait briefly for the proxy
+        wait_deadline = time.time() + 10
+        while proxy is None and time.time() < wait_deadline:
+            time.sleep(0.5)
+            proxy = self.mitm_server.proxy_str
         self.browser.start(ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext)
     
     def is_browser_zoom_off(self):

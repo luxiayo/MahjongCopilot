@@ -844,6 +844,7 @@ class Automation:
         
     def _end_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for exiting a match until main menu tested
+        click_count = 0
         while True:
             res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
             if res:     # stop on main menu
@@ -858,12 +859,32 @@ class Automation:
                 yield ActionStepDelay(sleep_seconds)
 
                 break
-            
+
             yield ActionStepDelay(random.uniform(2,3))
-            
+
+            # latorc/MahjongCopilot#102: the frame checked above can be seconds stale
+            # by the time the click lands; after the Majsoul UI update, the GAMEOVER
+            # position hits the Shop button on the main menu. Re-check right before moving.
+            res_pre, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+            if res_pre:
+                LOGGER.debug("Main menu detected before end-game click, skipping click")
+                continue
+
+            click_count += 1
+            if click_count > 10:    # safety cap: avoid endless click loops in unknown states (e.g. shop)
+                LOGGER.warning("End-game click limit reached without returning to main menu, giving up")
+                break
+
             x,y = Positions.GAMEOVER[0]
-            for step in self.steps_randomized_move_click(x,y):
+            for step in self.steps_randomized_move(x,y):
                 yield step
+            yield ActionStepDelay(random.uniform(0.3, 0.5))
+            # final check immediately before the actual click
+            res_final, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+            if res_final:
+                LOGGER.debug("Main menu detected just before end-game click, skipping click")
+                continue
+            yield ActionStepClick(random.randint(60, 100))
             
     def automate_join_game(self):
         """ Automate join next game """
@@ -879,40 +900,88 @@ class Automation:
     
     def _join_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for joining next game
-        
-        while True:     # Wait for main menu
-            res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
-            if res:
-                LOGGER.debug("Visual sees main menu with diff %.1f", diff)
-                self.ui_state = UiState.MAIN_MENU
-                break
-            yield ActionStepDelay(random.uniform(0.5, 1))
-        
-        # click on Ranked Mode
-        x,y = Positions.MENUS[0]
-        for step in self.steps_randomized_move_click(x,y):
-            yield step
-        yield ActionStepDelay(random.uniform(0.5, 1.5))
-        
-        # click on level        
-        if self.st.auto_join_level >= 3:  # jade/throne requires mouse wheel
-            wx,wy = Positions.LEVELS[1]         # wheel at this position
-            for step in self.steps_randomized_move(wx,wy):
-                yield step
-            yield ActionStepDelay(random.uniform(0.5, 0.9))
-            for step in self.steps_random_wheels(0, 1000):
-                yield step
-            yield ActionStepDelay(random.uniform(0.5, 1))                
-        x,y = Positions.LEVELS[self.st.auto_join_level]
-        for step in self.steps_randomized_move_click(x,y):
-            yield step        
-        yield ActionStepDelay(random.uniform(0.5, 1.5))
-        
-        # click on mode
-        mode_idx = GAME_MODES.index(self.st.auto_join_mode)
-        x,y = Positions.MODES[mode_idx]
-        for step in self.steps_randomized_move_click(x,y):
-            yield step    
+        chain_attempts = 0
+        while chain_attempts < 3:
+            chain_attempts += 1
+
+            # Wait for main menu, with a timeout: a failed previous attempt can leave
+            # the browser on the room page where the main menu never matches, and the
+            # old code would wait forever without any click
+            waited = 0
+            on_menu = False
+            while waited < 30:
+                res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                if res:
+                    LOGGER.debug("Visual sees main menu with diff %.1f", diff)
+                    self.ui_state = UiState.MAIN_MENU
+                    on_menu = True
+                    break
+                yield ActionStepDelay(random.uniform(0.5, 1))
+                waited += 1
+
+            if on_menu:
+                # click on Ranked Mode
+                x,y = Positions.MENUS[0]
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+                yield ActionStepDelay(random.uniform(0.5, 1.5))
+
+                # click on level
+                if self.st.auto_join_level >= 3:  # jade/throne requires mouse wheel
+                    wx,wy = Positions.LEVELS[1]         # wheel at this position
+                    for step in self.steps_randomized_move(wx,wy):
+                        yield step
+                    yield ActionStepDelay(random.uniform(0.5, 0.9))
+                    for step in self.steps_random_wheels(0, 1000):
+                        yield step
+                    yield ActionStepDelay(random.uniform(0.5, 1))
+                x,y = Positions.LEVELS[self.st.auto_join_level]
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+                yield ActionStepDelay(random.uniform(0.5, 1.5))
+
+                # click on mode
+                mode_idx = GAME_MODES.index(self.st.auto_join_mode)
+                x,y = Positions.MODES[mode_idx]
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+            else:
+                # timed out off the main menu: we are likely still inside the room flow
+                # of a previous attempt. Do NOT re-run the full chain (clicking the mode
+                # card twice toggles the matchmaking off); retry the mode card only
+                LOGGER.warning("Main menu not seen in %.0fs, retry the mode click only", waited)
+                mode_idx = GAME_MODES.index(self.st.auto_join_mode)
+                x,y = Positions.MODES[mode_idx]
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+
+            # wait for the game to start. Do NOT click the mode card again while
+            # waiting: a second click on the queued card cancels the matchmaking.
+            # Keep every step under auto_retry_interval so decide_lobby_action
+            # does not kill and restart this task mid-wait.
+            LOGGER.debug("Join clicks done (attempt %d), waiting for game start", chain_attempts)
+            queued_wait = 0
+            recovered = False
+            while queued_wait < 300:
+                yield ActionStepDelay(random.uniform(0.8, 1.2))
+                queued_wait += 1
+                if self.ui_state == UiState.IN_GAME:
+                    LOGGER.debug("Game started while joining")
+                    return
+                res, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                if res:
+                    LOGGER.debug("Back on main menu while joining, restart the join chain")
+                    recovered = True
+                    break
+            if self.ui_state == UiState.IN_GAME:
+                return
+            if not recovered:
+                LOGGER.warning("No game start in ~%.0fs while joining (attempt %d)", queued_wait, chain_attempts)
+
+        # all attempts exhausted: pause auto-join (NOT_RUNNING stops the retry loop,
+        # toggling 自动加入 off/on restarts it)
+        LOGGER.warning("Join game failed after %d attempts, auto-join paused", chain_attempts)
+        self.ui_state = UiState.NOT_RUNNING
     
     def decide_lobby_action(self):
         """ decide what "lobby action" to execute based on current state."""
