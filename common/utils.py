@@ -3,6 +3,7 @@ no logging in this file because logging might not have been initialized yet
 """
 
 from enum import Enum, auto
+import os
 import pathlib
 import sys
 import ctypes
@@ -13,6 +14,7 @@ import random
 import string
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives import hashes
 import requests
 
 from .lan_str import LanStr
@@ -133,17 +135,40 @@ def wait_for_file(file:str, timeout:int=5) -> bool:
     return True
 
 
+def open_file_in_system(path:str) -> bool:
+    """ Open a file or folder with the OS default application
+    params:
+        path(str): file or folder path to open
+    Returns:
+        (bool) True if the open command was issued successfully"""
+    if not path or not pathlib.Path(path).exists():
+        return False
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        elif sys.platform == "darwin":
+            subprocess.run(['open', path], check=True)
+        else:   # linux
+            subprocess.run(['xdg-open', path], check=True)
+        return True
+    except OSError:
+        return False
+
+
 def sub_run_args() -> dict:
-    """ return **args for subprocess.run"""
-    startup_info = subprocess.STARTUPINFO()
-    startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup_info.wShowWindow = subprocess.SW_HIDE
+    """return **args for subprocess.run"""
     args = {
-        'capture_output':True, 
-        'text': True,
-        'check': False,
-        'shell': True,
-        'startupinfo': startup_info}
+        "capture_output": True,
+        "text": True,
+        "check": False,
+    }
+    if sys.platform == "win32":
+        startup_info = subprocess.STARTUPINFO()
+        startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup_info.wShowWindow = subprocess.SW_HIDE
+        args.update({"shell": True, "startupinfo": startup_info})
+    else:
+        args["shell"] = False  # macOS / Linux
     return args
 
 
@@ -170,10 +195,42 @@ def is_certificate_installed(cert_file:str) -> tuple[bool, str]:
             cmd = ['certutil', '-store', 'Root', serial_number]
             store_found_phrase = serial_number
         elif sys.platform == "darwin":
-            # TODO test on MacOS
-            # Use security to find the certificate by its serial number in the System keychain
-            cmd = ['security', 'find-certificate', '-c', serial_number, '/Library/Keychains/System.keychain']
-            store_found_phrase = 'attributes:'
+            # macOS: 通过比较 SHA-1 指纹确保本地证书已被系统信任。
+            try:
+                with open(cert_file, "rb") as f:
+                    cert_data = f.read()
+                cert = x509.load_pem_x509_certificate(cert_data, default_backend())
+                sha1_fingerprint = cert.fingerprint(hashes.SHA1()).hex().upper()
+            except Exception as e:
+                return False, str(e)
+
+            # check both admin (System) and user (login) keychains
+            keychains = [
+                "/Library/Keychains/System.keychain",
+                str(pathlib.Path.home() / "Library/Keychains/login.keychain-db"),
+            ]
+            installed = False
+            all_output = ""
+            for keychain in keychains:
+                cmd = [
+                    "security",
+                    "find-certificate",
+                    "-a",
+                    "-Z",
+                    "-c",
+                    "mitmproxy",
+                    keychain,
+                ]
+                result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                if sha1_fingerprint in result.stdout.upper():
+                    installed = True
+                all_output += result.stdout + "\n"
+
+            # 仅保留前几行 SHA 信息,避免打印过多属性
+            lines = all_output.splitlines()
+            sha_lines = [l for l in lines if l.startswith("SHA-")][:2]
+            short_output = "\n".join(sha_lines)
+            return installed, short_output
         else:   # unsupported platform
             return False
         args = sub_run_args()
@@ -209,8 +266,11 @@ def install_root_cert(cert_file:str):
         p=subprocess.run(full_command, **sub_run_args())
         stdout, stderr = p.stdout, p.stderr        
     elif sys.platform == "darwin":
-        # TODO Test on MAC system
-        cmd = ['sudo', 'security', 'add-trusted-cert', '-d', '-r', 'trustRoot', '-k', '/Library/Keychains/System.keychain', cert_file]
+        # user-domain trust in the login keychain: no root password needed,
+        # covers the current user's browsers (Safari/Chrome use system trust)
+        cmd = ['security', 'add-trusted-cert', '-r', 'trustRoot',
+               '-k', str(pathlib.Path.home() / "Library/Keychains/login.keychain-db"),
+               cert_file]
         p = subprocess.run(cmd, capture_output=True, text=True, check=False)
         stdout, stderr = p.stdout, p.stderr
     else:

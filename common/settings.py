@@ -11,7 +11,8 @@ DEFAULT_SETTING_FILE = 'settings.json'
 class Settings:
     """ Settings class to load and save settings to json file"""
     def __init__(self, json_file:str=DEFAULT_SETTING_FILE) -> None:
-        self._json_file = json_file
+        # resolve relative path against the app folder, so it works regardless of CWD (frozen app safe)
+        self._json_file = utils.sub_file('', json_file)
         self._settings_dict:dict = self.load_json()        
         # read settings or set default values
         # variable names must match keys in json, for saving later

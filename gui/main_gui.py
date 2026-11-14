@@ -4,13 +4,12 @@ The GUI is a desktop app based on tkinter library
 GUI functions: controlling browser settings, displaying AI guidance info, game status
 """
 
-import os
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 from bot_manager import BotManager, mjai_reaction_2_guide
 from common.utils import Folder, GameMode, GAME_MODES, GameClientType
-from common.utils import UiState, sub_file, error_to_str
+from common.utils import UiState, sub_file, error_to_str, open_file_in_system
 from common.log_helper import LOGGER, LogHelper
 from common.settings import Settings
 from common.mj_helper import GameInfo, MJAI_TILE_2_UNICODE
@@ -221,8 +220,9 @@ class MainGUI(tk.Tk):
             
 
     def _on_btn_log_clicked(self):
-        # LOGGER.debug('Open log')
-        os.startfile(LogHelper.log_file_name)
+        # open the log file with the system default application
+        if not open_file_in_system(LogHelper.log_file_name):
+            LOGGER.warning("Cannot open log file: %s", LogHelper.log_file_name)
         
 
     def _on_btn_settings_clicked(self):

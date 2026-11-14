@@ -5,6 +5,7 @@ import queue
 import json
 from dataclasses import dataclass
 from urllib.parse import urlparse, parse_qs
+from mitmproxy.certs import CertStore
 from mitmproxy.http import HTTPFlow
 from mitmproxy import options
 from mitmproxy.tools.dump import DumpMaster
@@ -106,6 +107,12 @@ class MitmController:
                 filtering turned off if None/empty"""
         self.mitm_config_folder = utils.sub_folder(Folder.MITM_CONF)
         self.cert_file = utils.sub_file(Folder.MITM_CONF, 'mitmproxy-ca-cert.cer')
+        # mitmproxy generates the CA lazily on first client connection; create it
+        # proactively so the certificate exists for install_mitm_cert at startup
+        try:
+            CertStore.from_store(self.mitm_config_folder, "mitmproxy", 2048)
+        except Exception as e:  # pylint:disable=broad-except
+            LOGGER.warning("Cannot pre-generate mitmproxy CA: %s", e)
         
         self.mitm_thread = None
         self.dump_master = None
@@ -204,7 +211,7 @@ class MitmController:
         msg = self.ws_data_addon.message_queue.get(block, timeout)
         return msg    
    
-    def install_mitm_cert(self, timeout:float=5):
+    def install_mitm_cert(self, timeout:float=15):
         """Check MITM cert, and install if needed
         Return:
             bool: True if cert installed already or successfully. False if failed or timeout"""

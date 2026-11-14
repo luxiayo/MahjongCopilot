@@ -13,9 +13,20 @@ from common.utils import Folder, FPSCounter, list_children
 from common.log_helper import LOGGER
 
 from custom.config import load_config
+from common.utils import sub_file
 
-CONFIG_PATH = "custom/browser.yaml"
-_browser_cfg = load_config(CONFIG_PATH)["browser"]
+CONFIG_PATH = sub_file("custom", "browser.yaml")
+# fallback config used when custom/browser.yaml is missing or invalid
+_BROWSER_CFG_DEFAULTS = {
+    "user_data_dir": "browser_data",
+    "chromium_executable": "",  # must be configured in custom/browser.yaml
+    "headless": False,
+}
+try:
+    _browser_cfg = {**_BROWSER_CFG_DEFAULTS, **load_config(CONFIG_PATH)["browser"]}
+except Exception as e:  # pylint:disable=broad-except
+    LOGGER.warning("Cannot load browser config %s: %s. Using defaults.", CONFIG_PATH, e)
+    _browser_cfg = _BROWSER_CFG_DEFAULTS
 
 class GameBrowser:
     """ Wrapper for Playwright browser controlling maj-soul operations
@@ -135,6 +146,9 @@ class GameBrowser:
 
         with sync_playwright() as playwright:
             browser_data_path = _browser_cfg["user_data_dir"]
+            if not os.path.isabs(browser_data_path):
+                # resolve relative user_data_dir against the app folder, CWD-independent (frozen app safe)
+                browser_data_path = utils.sub_file(browser_data_path, '')
             chromium_path = _browser_cfg["chromium_executable"]
 
             chromium = playwright.chromium
@@ -142,6 +156,9 @@ class GameBrowser:
             # ===== 基础参数（来自配置文件） =====
             launch_args = list(_browser_cfg.get("args", []))
             ignore_default_args = _browser_cfg.get("ignore_default_args", [])
+            if "--enable-automation" not in ignore_default_args:
+                # hide the "Chrome is being controlled by automated test software" infobar
+                ignore_default_args.append("--enable-automation")
             headless = _browser_cfg.get("headless", False)
 
             # ===== Chrome 扩展相关参数（运行期拼接） =====
@@ -150,6 +167,15 @@ class GameBrowser:
                     disable_extensions_except_args,
                     load_extension_args
                 ])
+
+            # ===== 渲染稳定化 =====
+            # majsoul 在 dpr=2 的屏幕上会间歇性把画布渲染成一半大小
+            # (CSS = innerWidth / dpr),且窗口内容与强制视口不一致时 resize
+            # 处理会反复振荡。固定 DPR=1 并让窗口内容精确等于视口尺寸。
+            launch_args.extend([
+                "--force-device-scale-factor=1",
+                f"--window-size={self.width},{self.height + 88}",
+            ])
 
             try:
                 self.context = chromium.launch_persistent_context(
@@ -213,6 +239,15 @@ class GameBrowser:
             except Exception as e:
                 LOGGER.error('Error opening page. Check if certificate is installed. \n%s',e)
 
+            self._wait_canvas_ready()
+            try:
+                inner = self.page.evaluate("() => [window.innerWidth, window.innerHeight]")
+                dpr = self.page.evaluate("() => window.devicePixelRatio")
+                LOGGER.info("Page metrics: inner=%s dpr=%s (viewport %sx%s)",
+                            inner, dpr, self.width, self.height)
+            except Exception as e:  # pylint:disable=broad-except
+                LOGGER.debug("Cannot read page metrics: %s", e)
+
             # # Do not allow new page tab
             # def on_page(page:Page):
             #     LOGGER.info("Closing additional page. Only one Majsoul page is allowed")
@@ -258,6 +293,42 @@ class GameBrowser:
                 LOGGER.error('Error closing browser: %s', e ,exc_info=True)
             self.init_vars()
         return
+
+    def _wait_canvas_ready(self):
+        """ Wait until the game canvas fills the viewport; reload once if it does not.
+        Majsoul sometimes renders a half-size canvas on a fresh load, and every
+        coordinate-based click would miss the game UI."""
+        page = self.page
+        if page is None:
+            return
+        def canvas_size():
+            try:
+                return page.evaluate("""() => {
+                    const cs = [...document.querySelectorAll('canvas')];
+                    if (!cs.length) return null;
+                    const c = cs.reduce((a,b)=>(a.clientWidth*a.clientHeight>=b.clientWidth*b.clientHeight)?a:b);
+                    return [c.clientWidth, c.clientHeight];
+                }""")
+            except Exception:
+                return None
+        try:
+            for attempt in range(2):
+                size = None
+                for _ in range(30):     # allow up to ~30s for the game to size its canvas
+                    size = canvas_size()
+                    if size == [self.width, self.height]:
+                        LOGGER.debug("Game canvas ready: %s", size)
+                        return
+                    time.sleep(1)
+                LOGGER.warning("Game canvas %s != viewport %sx%s, reloading page (attempt %d)",
+                               size, self.width, self.height, attempt + 1)
+                try:
+                    page.reload()
+                except Exception as e:
+                    LOGGER.warning("Reload failed: %s", e)
+            LOGGER.error("Game canvas still wrong after reload, clicking may miss")
+        except Exception as e:  # pylint:disable=broad-except
+            LOGGER.warning("Canvas readiness check failed: %s", e)
 
     def _clear_action_queue(self):
         """ Clear the action queue"""
