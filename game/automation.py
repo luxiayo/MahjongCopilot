@@ -191,6 +191,11 @@ class ActionStepWheel(ActionStep):
 class ActionStepDelay(ActionStep):
     """ Delay action"""
     delay:float
+
+@dataclass
+class ActionStepKey(ActionStep):
+    """ Press a keyboard key on the page"""
+    key:str
         
 class AutomationTask:
     """ Managing automation task and its thread
@@ -238,6 +243,8 @@ class AutomationTask:
             self.executor.mouse_up(True)
         elif isinstance(step, ActionStepWheel):
             self.executor.mouse_wheel(step.dx, step.dy, True)
+        elif isinstance(step, ActionStepKey):
+            self.executor.keyboard_press(step.key, True)
         elif isinstance(step, ActionStepDelay):
             time.sleep(step.delay)
         else:
@@ -947,8 +954,17 @@ class Automation:
                     yield step
             else:
                 # timed out off the main menu: we are likely still inside the room flow
-                # of a previous attempt. Do NOT re-run the full chain (clicking the mode
-                # card twice toggles the matchmaking off); retry the mode card only
+                # of a previous attempt, or on an unexpected screen. Escape closes
+                # majsoul sub-screens one level at a time; re-check before clicking.
+                for _ in range(2):
+                    yield ActionStepDelay(random.uniform(0.3, 0.6))
+                    yield ActionStepKey("Escape")
+                yield ActionStepDelay(random.uniform(1.0, 1.5))
+                res_esc, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                if res_esc:
+                    LOGGER.debug("Main menu reached via Escape, restart the join chain")
+                    self.ui_state = UiState.MAIN_MENU
+                    continue
                 LOGGER.warning("Main menu not seen in %.0fs, retry the mode click only", waited)
                 mode_idx = GAME_MODES.index(self.st.auto_join_mode)
                 x,y = Positions.MODES[mode_idx]

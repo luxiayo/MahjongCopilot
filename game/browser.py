@@ -406,6 +406,21 @@ class GameBrowser:
         if blocking:
             finish_event.wait()
 
+    def keyboard_press(self, key:str, blocking:bool=False):
+        """ Queue action: press a keyboard key on the page"""
+        finish_event = threading.Event()
+        self._action_queue.put(lambda: self._action_keyboard_press(key, finish_event))
+        if blocking:
+            finish_event.wait()
+
+    def _action_keyboard_press(self, key:str, finish_event:threading.Event):
+        """ press a keyboard key on the page"""
+        try:
+            self.page.keyboard.press(key)
+        except Exception as e:
+            LOGGER.warning("Keyboard press %s failed: %s", key, e)
+        finish_event.set()
+
     def auto_hu(self):
         """ Queue action: Autohu action"""
         self._action_queue.put(self._action_autohu)
