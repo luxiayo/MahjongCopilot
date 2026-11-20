@@ -83,12 +83,14 @@ class LiqiProto:
         self.msg_id = 1
         self.tot = 0
         self.res_type = dict()
+        self.unknown_res = set()    # msg_ids of REQ with method not in proto, so their RES can be skipped
         jsonf = utils.sub_file('liqi_proto','liqi.json')
         self.jsonProto = json.load(open(jsonf, 'r', encoding='utf-8'))
 
     def init(self):
         self.msg_id = 1
         self.res_type.clear()
+        self.unknown_res.clear()
 
     def parse(self, flow_msg) -> dict:
         #parse一帧WS flow msg，要求按顺序parse
@@ -129,9 +131,16 @@ class LiqiProto:
                 assert(msg_id < 1 << 16)
                 assert(len(msg_block) == 2)
                 # assert(msg_id not in self.res_type)
-                method_name = msg_block[0]['data'].decode()                
+                method_name = msg_block[0]['data'].decode()
                 _, lq, service, rpc = method_name.split('.')
-                proto_domain = self.jsonProto['nested'][lq]['nested'][service]['methods'][rpc]
+                try:
+                    proto_domain = self.jsonProto['nested'][lq]['nested'][service]['methods'][rpc]
+                except KeyError:
+                    # method not defined in bundled proto, e.g. new RPCs added by game update
+                    # (.lq.Route.requestConnection, .lq.Lobby.prepareLogin, etc.)
+                    LOGGER.debug("Unknown liqi method (not in proto): %s", method_name)
+                    self.unknown_res.add(msg_id)
+                    return None
                 liqi_pb2_req = getattr(pb, proto_domain['requestType'])
                 proto_obj = liqi_pb2_req.FromString(msg_block[1]['data'])
                 dict_obj = MessageToDict(proto_obj, including_default_value_fields=True)
@@ -139,6 +148,9 @@ class LiqiProto:
                     pb, proto_domain['responseType']))
                 self.msg_id = msg_id
             elif msg_type == MsgType.RES:
+                if msg_id in self.unknown_res:      # response to an unknown-method REQ
+                    self.unknown_res.discard(msg_id)
+                    return None
                 assert(len(msg_block[0]['data']) == 0)
                 assert(msg_id in self.res_type)
                 method_name, liqi_pb2_res = self.res_type.pop(msg_id)

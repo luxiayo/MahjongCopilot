@@ -370,6 +370,8 @@ class BotManager:
                     return
                 LOGGER.warning("Failed to parse liqi msg: %s\nError: %s", msg.content, e)
                 return
+            if liqimsg is None:     # skipped (unknown method / unknown msg type)
+                return
             liqi_id = liqimsg.get("id")
             liqi_type = liqimsg.get('type')
             liqi_method = liqimsg.get('method')
