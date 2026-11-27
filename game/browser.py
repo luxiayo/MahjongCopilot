@@ -89,9 +89,14 @@ class GameBrowser:
 
     def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False):
         """ run browser and keep processing action queue (blocking)"""
-        
+
         if proxy:
-            proxy_object = {"server": proxy}
+            # Bypass the mitm proxy for game page / static / asset bundle hosts:
+            # only the websockets (route-*.maj-soul.com) and the aliyun log endpoint
+            # need interception, everything else loads faster through a direct
+            # connection (big TLS-intercepted downloads were stalling the loading bar).
+            bypass = "game.maj-soul.com, game.mahjongsoul.com, *.union-game.com, localhost, 127.0.0.1"
+            proxy_object = {"server": proxy, "bypass": bypass}
         else:
             proxy_object = None
 
@@ -419,6 +424,22 @@ class GameBrowser:
             self.page.keyboard.press(key)
         except Exception as e:
             LOGGER.warning("Keyboard press %s failed: %s", key, e)
+        finish_event.set()
+
+    def reload_page(self, blocking:bool=False):
+        """ Queue action: reload the page. Universal reset: dismisses any dialog
+        or render glitch and returns to a freshly loaded lobby"""
+        finish_event = threading.Event()
+        self._action_queue.put(lambda: self._action_reload_page(finish_event))
+        if blocking:
+            finish_event.wait()
+
+    def _action_reload_page(self, finish_event:threading.Event):
+        """ reload the page"""
+        try:
+            self.page.reload()
+        except Exception as e:
+            LOGGER.warning("Page reload failed: %s", e)
         finish_event.set()
 
     def auto_hu(self):

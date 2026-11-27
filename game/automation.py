@@ -196,6 +196,10 @@ class ActionStepDelay(ActionStep):
 class ActionStepKey(ActionStep):
     """ Press a keyboard key on the page"""
     key:str
+
+@dataclass
+class ActionStepReload(ActionStep):
+    """ Reload the page (universal reset: clears dialogs and render glitches)"""
         
 class AutomationTask:
     """ Managing automation task and its thread
@@ -245,6 +249,8 @@ class AutomationTask:
             self.executor.mouse_wheel(step.dx, step.dy, True)
         elif isinstance(step, ActionStepKey):
             self.executor.keyboard_press(step.key, True)
+        elif isinstance(step, ActionStepReload):
+            self.executor.reload_page(True)
         elif isinstance(step, ActionStepDelay):
             time.sleep(step.delay)
         else:
@@ -908,15 +914,26 @@ class Automation:
     def _join_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for joining next game
         chain_attempts = 0
+        reloaded = False
         while chain_attempts < 3:
             chain_attempts += 1
+            reload_first = False
+            if chain_attempts >= 3 and not reloaded:
+                # escalation for stubborn states (announcement dialogs blocking clicks,
+                # canvas glitches, navigation stranding): reload dismisses everything
+                reload_first = True
+                reloaded = True
+                LOGGER.warning("Join keeps failing, reloading the page for a clean lobby")
+                yield ActionStepReload()
+                yield ActionStepDelay(random.uniform(2, 3))
 
             # Wait for main menu, with a timeout: a failed previous attempt can leave
             # the browser on the room page where the main menu never matches, and the
             # old code would wait forever without any click
+            menu_timeout = 60 if reload_first else 30   # lobby reload is slower
             waited = 0
             on_menu = False
-            while waited < 30:
+            while waited < menu_timeout:
                 res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
                 if res:
                     LOGGER.debug("Visual sees main menu with diff %.1f", diff)
