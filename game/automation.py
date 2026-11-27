@@ -89,8 +89,10 @@ class Positions:
     0 1 2
     3 4 5
     6 7 8"""
-    
-    
+
+
+    ACTIVITY_BACK = (15.16, 1.86)   # 活动弹窗(每日首次进入)的灯笼返回按钮
+
     GAMEOVER = [
         (14.35, 8.12),    # OK button 确定按钮
         (6.825, 6.8),     # 点击好感度礼物?
@@ -249,8 +251,6 @@ class AutomationTask:
             self.executor.mouse_wheel(step.dx, step.dy, True)
         elif isinstance(step, ActionStepKey):
             self.executor.keyboard_press(step.key, True)
-        elif isinstance(step, ActionStepReload):
-            self.executor.reload_page(True)
         elif isinstance(step, ActionStepDelay):
             time.sleep(step.delay)
         else:
@@ -914,23 +914,15 @@ class Automation:
     def _join_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for joining next game
         chain_attempts = 0
-        reloaded = False
         while chain_attempts < 3:
             chain_attempts += 1
-            reload_first = False
-            if chain_attempts >= 3 and not reloaded:
-                # escalation for stubborn states (announcement dialogs blocking clicks,
-                # canvas glitches, navigation stranding): reload dismisses everything
-                reload_first = True
-                reloaded = True
-                LOGGER.warning("Join keeps failing, reloading the page for a clean lobby")
-                yield ActionStepReload()
-                yield ActionStepDelay(random.uniform(2, 3))
 
             # Wait for main menu, with a timeout: a failed previous attempt can leave
             # the browser on the room page where the main menu never matches, and the
             # old code would wait forever without any click
-            menu_timeout = 60 if reload_first else 30   # lobby reload is slower
+            # attempt 1 follows the websocket login which precedes the visual main
+            # menu by up to ~90s on a fresh launch; give it a longer leash
+            menu_timeout = 120 if chain_attempts == 1 else 30
             waited = 0
             on_menu = False
             while waited < menu_timeout:
@@ -970,9 +962,18 @@ class Automation:
                 for step in self.steps_randomized_move_click(x,y):
                     yield step
             else:
-                # timed out off the main menu: we are likely still inside the room flow
-                # of a previous attempt, or on an unexpected screen. Escape closes
-                # majsoul sub-screens one level at a time; re-check before clicking.
+                # timed out off the main menu: the daily event/activity page (活動)
+                # likely covers the menu on the first entry of the day. Dismiss it
+                # via its lantern back button, then try Escape for other dialogs.
+                x,y = Positions.ACTIVITY_BACK
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+                yield ActionStepDelay(random.uniform(1.0, 1.5))
+                res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                if res_back:
+                    LOGGER.debug("Main menu reached via activity back button, restart the join chain")
+                    self.ui_state = UiState.MAIN_MENU
+                    continue
                 for _ in range(2):
                     yield ActionStepDelay(random.uniform(0.3, 0.6))
                     yield ActionStepKey("Escape")

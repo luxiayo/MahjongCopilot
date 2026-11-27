@@ -88,7 +88,17 @@ class GameBrowser:
 
 
     def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False):
-        """ run browser and keep processing action queue (blocking)"""
+        """ run browser and keep processing action queue (blocking).
+        The browser is relaunched automatically if the page dies or a navigation
+        breaks the execution context, so reload-based recovery is safe."""
+        while self._stop_event.is_set() is False:
+            self._run_browser_cycle(url, proxy, enable_chrome_ext)
+            if self._stop_event.is_set():
+                break
+            LOGGER.info("Browser cycle ended, relaunching browser")
+
+    def _run_browser_cycle(self, url:str, proxy:str, enable_chrome_ext:bool=False):
+        """ one browser launch + action-processing cycle (returns on page death)"""
 
         if proxy:
             # Bypass the mitm proxy for game page / static / asset bundle hosts:
@@ -112,43 +122,6 @@ class GameBrowser:
             load_extension_args = "--load-extension=" + ",".join(extensions_list)
 
         LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s', self.width, self.height, proxy)
-        with sync_playwright() as playwright:
-            if enable_chrome_ext:
-                try:
-                    # Initilize browser
-                    chromium = playwright.chromium
-                    self.context = chromium.launch_persistent_context(
-                        user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=False,
-                        viewport={'width': self.width, 'height': self.height},
-                        proxy=proxy_object,
-                        ignore_default_args=["--enable-automation"],
-                        args=[
-                            "--noerrdialogs",
-                            "--no-sandbox",
-                            disable_extensions_except_args,
-                            load_extension_args
-                        ]
-                    )
-                except Exception as e:
-                    LOGGER.error('Error launching the browser: %s', e, exc_info=True)
-                    return
-            else:
-                try:
-                    # Initilize browser
-                    chromium = playwright.chromium
-                    self.context = chromium.launch_persistent_context(
-                        user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=False,
-                        viewport={'width': self.width, 'height': self.height},
-                        proxy=proxy_object,
-                        ignore_default_args=["--enable-automation"],
-                        args=["--noerrdialogs", "--no-sandbox"]
-                    )
-                except Exception as e:
-                    LOGGER.error('Error launching the browser: %s', e, exc_info=True)
-                    return
-
         with sync_playwright() as playwright:
             browser_data_path = _browser_cfg["user_data_dir"]
             if not os.path.isabs(browser_data_path):
