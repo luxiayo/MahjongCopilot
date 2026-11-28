@@ -199,10 +199,6 @@ class ActionStepKey(ActionStep):
     """ Press a keyboard key on the page"""
     key:str
 
-@dataclass
-class ActionStepReload(ActionStep):
-    """ Reload the page (universal reset: clears dialogs and render glitches)"""
-        
 class AutomationTask:
     """ Managing automation task and its thread
     an automation task corresponds to performing a bot reaction on game client (e.g. click dahai on web client)"""
@@ -874,6 +870,17 @@ class Automation:
                 break
 
             yield ActionStepDelay(random.uniform(2,3))
+
+            # the daily event page can pop after a game ends and block everything;
+            # dismiss it via the lantern back button before clicking the result OK
+            x,y = Positions.ACTIVITY_BACK
+            for step in self.steps_randomized_move_click(x,y):
+                yield step
+            yield ActionStepDelay(random.uniform(0.8, 1.2))
+            res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+            if res_back:
+                LOGGER.debug("Main menu reached via activity back button (end-game)")
+                continue    # loop top will detect the menu and finish
 
             # latorc/MahjongCopilot#102: the frame checked above can be seconds stale
             # by the time the click lands; after the Majsoul UI update, the GAMEOVER

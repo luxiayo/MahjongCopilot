@@ -91,6 +91,43 @@ class WSDataInterceptor:
                     LOGGER.debug("Majsoul Aliyun Log: %s", qs)
             except:
                 return
+
+    def responseheaders(self, flow: HTTPFlow):
+        """ stream large responses instead of buffering the whole body.
+        Buffering makes big asset downloads (e.g. activity bundles) appear
+        stuck to the client (loading bar frozen) until fully received."""
+        resp = flow.response
+        if resp is None:
+            return
+        cl = resp.headers.get("content-length")
+        if cl is None or cl == "" or int(cl) > 32768:
+            resp.stream = 65536    # stream in 64KB chunks (True = tiny default chunks, very slow)
+
+    def response(self, flow: HTTPFlow):
+        """ handler for response: log slow / failed http requests"""
+        try:
+            resp = flow.response
+            if resp is None:
+                return
+            dur = (resp.timestamp_end or 0) - (flow.request.timestamp_start or 0)
+            line = "HTTP %s %s%s -> %s (%.2fs, %s bytes)" % (
+                flow.request.method, flow.request.pretty_host,
+                flow.request.path, resp.status_code, dur, resp.headers.get("content-length", "?"))
+            if resp.status_code >= 500:
+                LOGGER.warning(line)
+            else:
+                LOGGER.debug(line)
+        except Exception:
+            pass
+
+    def error(self, flow: HTTPFlow):
+        """ handler for connection errors between proxy and upstream"""
+        try:
+            if flow.error:
+                LOGGER.warning("HTTP connection error: %s%s -> %s",
+                               flow.request.pretty_host, flow.request.path, flow.error.message)
+        except Exception:
+            pass
     
 SOCKS5 = "socks5"
 HTTP = "http"
@@ -156,12 +193,14 @@ class MitmController:
                     listen_port=self.proxy_port,
                     confdir=str(self.mitm_config_folder),
                     mode=[f"upstream:{self.upstream_proxy}"],
+                    ssl_insecure=True,  # tolerate odd CDN cert chains; we only read ws data
                 )
                 up_log_str = f" (upstream_proxy={self.upstream_proxy})"
             else:
                 opts = options.Options(
                     listen_port=self.proxy_port,
                     confdir=str(self.mitm_config_folder),
+                    ssl_insecure=True,  # tolerate odd CDN cert chains; we only read ws data
                 )
             self.proxy_str = f"{HTTP}://{ip_port}"
         elif self.mode==SOCKS5:
@@ -169,6 +208,7 @@ class MitmController:
                 listen_port=self.proxy_port,
                 confdir=str(self.mitm_config_folder),
                 mode=[SOCKS5],
+                ssl_insecure=True,
             )
             self.proxy_str = f"{SOCKS5}://{ip_port}"           
         else:
