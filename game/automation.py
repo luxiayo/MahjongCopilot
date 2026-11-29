@@ -858,6 +858,7 @@ class Automation:
         click_count = 0
         while True:
             res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+            self._touch_task()
             if res:     # stop on main menu
                 LOGGER.debug("Visual sees main menu with diff %.1f", diff)
                 self.ui_state = UiState.MAIN_MENU
@@ -877,6 +878,7 @@ class Automation:
             # Locate its lantern back button and dismiss it only when present (a
             # blind click here collides with the ? help button on the main menu)
             pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
+            self._touch_task()
             if pos:
                 LOGGER.debug("Activity back button located at %s", pos)
                 x, y = pos[0]/self.scaler, pos[1]/self.scaler
@@ -884,6 +886,7 @@ class Automation:
                     yield step
                 yield ActionStepDelay(random.uniform(0.8, 1.2))
             res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+            self._touch_task()
             if res_back:
                 LOGGER.debug("Main menu reached via activity back button (end-game)")
                 continue    # loop top will detect the menu and finish
@@ -981,6 +984,7 @@ class Automation:
                 # blind click here collides with the ? help button on the clean
                 # main menu). Then try Escape for other dialogs.
                 pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
+                self._touch_task()
                 if pos:
                     LOGGER.debug("Activity back button located at %s", pos)
                     x, y = pos[0]/self.scaler, pos[1]/self.scaler
@@ -1035,6 +1039,13 @@ class Automation:
         LOGGER.warning("Join game failed after %d attempts, auto-join paused", chain_attempts)
         self.ui_state = UiState.NOT_RUNNING
     
+    def _touch_task(self):
+        """ refresh the running task's last_exe_time: slow generator code
+        (screenshots, template locating) between steps must not look "stale"
+        to the retry gate in decide_lobby_action"""
+        if self._task:
+            self._task.last_exe_time = time.time()
+
     def decide_lobby_action(self):
         """ decide what "lobby action" to execute based on current state."""
         if not self.can_automate(True):
