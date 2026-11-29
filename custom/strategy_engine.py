@@ -540,6 +540,10 @@ def self_honitsu(gi: GameInfo) -> bool:
 
 def decide(reaction: dict, gi: GameInfo) -> dict:
     r = deepcopy(reaction)
+    # 三麻对局: 自定义策略按四麻设计 (分数/座位/副露数量都是 4 人假设),
+    # 直接回退到模型自身决策, 避免 ValueError 刷屏与错误干预
+    if len(gi.scores) != 4:
+        return r
     junme = (70 - gi.yama) // 4 + 1
     # 直接返回模式
     if gi.n_other_reach() > 0:
