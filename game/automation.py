@@ -303,7 +303,8 @@ class Automation:
         self.g_v = GameVisual(browser)
         
         self._task:AutomationTask = None        # the task thread        
-        self.ui_state:UiState = UiState.NOT_RUNNING   # Where game UI is at. initially not running 
+        self.ui_state:UiState = UiState.NOT_RUNNING   # Where game UI is at. initially not running
+        self.last_match_poll_ts:float = 0.0   # last fetchCurrentMatchInfo seen (client queued signal)
         
         self.last_emoji_time:float = 0.0        # timestamp of last emoji sent   
     
@@ -928,20 +929,28 @@ class Automation:
         return True
     
     def _join_game_iter(self) -> Iterator[ActionStep]:
-        # generate action steps for joining next game
-        chain_attempts = 0
-        while chain_attempts < 3:
-            chain_attempts += 1
+        """ Join the configured match and wait for the game to start.
 
-            # Wait for main menu, with a timeout: a failed previous attempt can leave
-            # the browser on the room page where the main menu never matches, and the
-            # old code would wait forever without any click
-            # attempt 1 follows the websocket login which precedes the visual main
-            # menu by up to ~90s on a fresh launch; give it a longer leash
-            menu_timeout = 120 if chain_attempts == 1 else 30
+        Driven by two signals: the visual main menu (template match) and the
+        client's match-status polling (fetchCurrentMatchInfo ≈ 1/min while
+        queued). While queued the mode card is NEVER re-clicked: a second click
+        cancels and restarts the queue, so the match would never fill."""
+        chain_attempts = 0
+        while True:
+            chain_attempts += 1
+            if chain_attempts > 6:
+                LOGGER.warning("Join game failed after %d attempts, auto-join paused", chain_attempts - 1)
+                self.ui_state = UiState.NOT_RUNNING
+                return
+
+            # 1) wait for the main menu. Attempt 1 covers the fresh-launch loading
+            #    (the websocket login precedes the visual menu by up to ~90s)
+            menu_timeout = 120 if chain_attempts == 1 else 60
             waited = 0
             on_menu = False
             while waited < menu_timeout:
+                if self.is_match_polling():     # already queued: skip to waiting
+                    break
                 res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
                 if res:
                     LOGGER.debug("Visual sees main menu with diff %.1f", diff)
@@ -950,7 +959,10 @@ class Automation:
                     break
                 yield ActionStepDelay(random.uniform(0.5, 1))
                 waited += 1
+            self._touch_task()
 
+            # 2) from a clean main menu: full chain (ranked → level → mode);
+            #    otherwise: dismiss blockers (activity page / dialogs) then re-click
             if on_menu:
                 # click on Ranked Mode
                 x,y = Positions.MENUS[0]
@@ -982,7 +994,7 @@ class Automation:
                 # likely covers the menu on the first entry of the day. Locate its
                 # lantern back button and click it only when actually present (a
                 # blind click here collides with the ? help button on the clean
-                # main menu). Then try Escape for other dialogs.
+                # main menu). Then try Escape for other dialogs, then the mode card.
                 pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
                 self._touch_task()
                 if pos:
@@ -991,11 +1003,6 @@ class Automation:
                     for step in self.steps_randomized_move_click(x,y):
                         yield step
                     yield ActionStepDelay(random.uniform(1.0, 1.5))
-                res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
-                if res_back:
-                    LOGGER.debug("Main menu reached via activity back button, restart the join chain")
-                    self.ui_state = UiState.MAIN_MENU
-                    continue
                 for _ in range(2):
                     yield ActionStepDelay(random.uniform(0.3, 0.6))
                     yield ActionStepKey("Escape")
@@ -1011,34 +1018,44 @@ class Automation:
                 for step in self.steps_randomized_move_click(x,y):
                     yield step
 
-            # wait for the game to start. Do NOT click the mode card again while
-            # waiting: a second click on the queued card cancels the matchmaking.
-            # Keep every step under auto_retry_interval so decide_lobby_action
-            # does not kill and restart this task mid-wait.
+            # 3) wait for the game to start. While the client polls match status
+            #    (fetchCurrentMatchInfo ≈ 1/min) it is QUEUED: re-clicking the mode
+            #    card cancels and restarts the queue, so the match would never fill.
             LOGGER.debug("Join clicks done (attempt %d), waiting for game start", chain_attempts)
-            queued_wait = 0
-            recovered = False
-            while queued_wait < 300:
+            queued = False
+            idle = 0
+            while True:
                 yield ActionStepDelay(random.uniform(0.8, 1.2))
-                queued_wait += 1
                 if self.ui_state == UiState.IN_GAME:
                     LOGGER.debug("Game started while joining")
                     return
+                if self.is_match_polling():
+                    if not queued:
+                        queued = True
+                        LOGGER.debug("Match polling detected: queued, waiting for players")
+                    self._touch_task()
+                    continue                        # queued → patient, no clicks
                 res, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                self._touch_task()
                 if res:
                     LOGGER.debug("Back on main menu while joining, restart the join chain")
-                    recovered = True
-                    break
-            if self.ui_state == UiState.IN_GAME:
-                return
-            if not recovered:
-                LOGGER.warning("No game start in ~%.0fs while joining (attempt %d)", queued_wait, chain_attempts)
+                    break                           # restart the chain
+                idle += 1
+                if idle > 120:                      # ~2min on an unknown screen
+                    self._touch_task()
+                    LOGGER.warning("Unknown screen while joining, run the dismissal recovery")
+                    pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
+                    self._touch_task()
+                    if pos:
+                        LOGGER.debug("Activity back button located at %s", pos)
+                        x, y = pos[0]/self.scaler, pos[1]/self.scaler
+                        for step in self.steps_randomized_move_click(x,y):
+                            yield step
+                    for _ in range(2):
+                        yield ActionStepDelay(random.uniform(0.3, 0.6))
+                        yield ActionStepKey("Escape")
+                    idle = 0
 
-        # all attempts exhausted: pause auto-join (NOT_RUNNING stops the retry loop,
-        # toggling 自动加入 off/on restarts it)
-        LOGGER.warning("Join game failed after %d attempts, auto-join paused", chain_attempts)
-        self.ui_state = UiState.NOT_RUNNING
-    
     def _touch_task(self):
         """ refresh the running task's last_exe_time: slow generator code
         (screenshots, template locating) between steps must not look "stale"

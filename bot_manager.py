@@ -438,6 +438,9 @@ class BotManager:
                 LOGGER.debug(
                     'Lobby msg(suppressed): id=%s, type=%s, method=%s, len=%d',
                     liqi_id, liqi_type, liqi_method, len(str(liqimsg)))
+                if liqi_method == '.lq.Lobby.fetchCurrentMatchInfo':
+                    # the client polls match status while QUEUED: signal automation
+                    self.automation.note_match_poll()
 
             else:
                 LOGGER.debug('Other msg (ignored): %s', liqimsg)
