@@ -75,7 +75,8 @@ class GameVisual:
     def _load_imgs(self) -> None:
         """ load all template images"""
         files = [
-            (ImgTemp.MAIN_MENU, 'mainmenu.png', 'mainmenu_mask.png')
+            (ImgTemp.MAIN_MENU, 'mainmenu.png', 'mainmenu_mask.png'),
+            (ImgTemp.ACTIVITY_BACK, 'btn_activity_back.png', None)
         ]
         for loc, img_file, mask_file in files:
             img_file = utils.sub_file(Folder.RES, img_file)
@@ -119,9 +120,9 @@ class GameVisual:
         img_bytes = self.browser.screen_shot()
         if img_bytes is None:
             return None
-        img_input = Image.open(io.BytesIO(img_bytes)).convert('RGB')
-        base_img, _mask = self.temp_dict[tmp]
         try:
+            img_input = Image.open(io.BytesIO(img_bytes)).convert('RGB')
+            base_img, _mask = self.temp_dict[tmp]
             DS = 4
             w_s = np.asarray(img_input.resize((img_input.width // DS, img_input.height // DS),
                                               Image.Resampling.LANCZOS), dtype=np.float32)
