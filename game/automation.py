@@ -871,12 +871,16 @@ class Automation:
 
             yield ActionStepDelay(random.uniform(2,3))
 
-            # the daily event page can pop after a game ends and block everything;
-            # dismiss it via the lantern back button before clicking the result OK
-            x,y = Positions.ACTIVITY_BACK
-            for step in self.steps_randomized_move_click(x,y):
-                yield step
-            yield ActionStepDelay(random.uniform(0.8, 1.2))
+            # the daily event page can pop after a game ends and block everything.
+            # Locate its lantern back button and dismiss it only when present (a
+            # blind click here collides with the ? help button on the main menu)
+            pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
+            if pos:
+                LOGGER.debug("Activity back button located at %s", pos)
+                x, y = pos[0]/self.scaler, pos[1]/self.scaler
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+                yield ActionStepDelay(random.uniform(0.8, 1.2))
             res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
             if res_back:
                 LOGGER.debug("Main menu reached via activity back button (end-game)")
@@ -970,12 +974,17 @@ class Automation:
                     yield step
             else:
                 # timed out off the main menu: the daily event/activity page (活動)
-                # likely covers the menu on the first entry of the day. Dismiss it
-                # via its lantern back button, then try Escape for other dialogs.
-                x,y = Positions.ACTIVITY_BACK
-                for step in self.steps_randomized_move_click(x,y):
-                    yield step
-                yield ActionStepDelay(random.uniform(1.0, 1.5))
+                # likely covers the menu on the first entry of the day. Locate its
+                # lantern back button and click it only when actually present (a
+                # blind click here collides with the ? help button on the clean
+                # main menu). Then try Escape for other dialogs.
+                pos = self.g_v.locate_temp(ImgTemp.ACTIVITY_BACK)
+                if pos:
+                    LOGGER.debug("Activity back button located at %s", pos)
+                    x, y = pos[0]/self.scaler, pos[1]/self.scaler
+                    for step in self.steps_randomized_move_click(x,y):
+                        yield step
+                    yield ActionStepDelay(random.uniform(1.0, 1.5))
                 res_back, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
                 if res_back:
                     LOGGER.debug("Main menu reached via activity back button, restart the join chain")

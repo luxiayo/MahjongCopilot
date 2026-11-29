@@ -1,6 +1,8 @@
 """ image processing and visual analysis for Majsoul game screen"""
 from enum import Enum, auto
 import io
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from PIL import Image, ImageChops, ImageStat
 import common.utils as utils
 from common.utils import Folder
@@ -55,6 +57,7 @@ def img_avg_diff(base_img:Image.Image, input_img:Image.Image, mask_img:Image.Ima
 class ImgTemp(Enum):
     """ game image templates"""
     MAIN_MENU = auto()
+    ACTIVITY_BACK = auto()
     
 
 class GameVisual:
@@ -76,9 +79,10 @@ class GameVisual:
         ]
         for loc, img_file, mask_file in files:
             img_file = utils.sub_file(Folder.RES, img_file)
-            mask_file = utils.sub_file(Folder.RES, mask_file)
             img_mainmenu = Image.open(img_file).convert('RGB')
-            mask_mainmenu = Image.open(mask_file).convert('L')
+            mask_mainmenu = None
+            if mask_file:       # mask is optional
+                mask_mainmenu = Image.open(utils.sub_file(Folder.RES, mask_file)).convert('L')
             self.temp_dict[loc] = (img_mainmenu, mask_mainmenu)
 
 
@@ -104,3 +108,52 @@ class GameVisual:
         except Exception as e:
             LOGGER.error("Error in testing template %s: %s", tmp.name, e, exc_info=True)
             return False, -1
+
+    def locate_temp(self, tmp:ImgTemp, thres:float=30) -> tuple[int, int] | None:
+        """ locate the template position on the current screen (coarse+fine match)
+        params:
+            tmp (ImgTemp): template to locate
+            thres (float): avg diff threshold for the fine match
+        returns:
+            (x, y): center of the matched region in screenshot coords, or None"""
+        img_bytes = self.browser.screen_shot()
+        if img_bytes is None:
+            return None
+        img_input = Image.open(io.BytesIO(img_bytes)).convert('RGB')
+        base_img, _mask = self.temp_dict[tmp]
+        try:
+            DS = 4
+            w_s = np.asarray(img_input.resize((img_input.width // DS, img_input.height // DS),
+                                              Image.Resampling.LANCZOS), dtype=np.float32)
+            t_s = np.asarray(base_img.resize((max(1, base_img.width // DS), max(1, base_img.height // DS)),
+                                             Image.Resampling.LANCZOS), dtype=np.float32)
+            if t_s.shape[0] > w_s.shape[0] or t_s.shape[1] > w_s.shape[1]:
+                return None
+            views = sliding_window_view(w_s, (t_s.shape[0], t_s.shape[1], t_s.shape[2]))
+            diffs = np.abs(views - t_s).mean(axis=(-3, -2, -1))
+            arg = int(diffs.argmin())
+            iy, ix, *_ = np.unravel_index(arg, diffs.shape)
+            if diffs.flat[arg] > thres * 3:     # coarse gate: nothing like the template on screen
+                return None
+            pad = 12 * DS
+            x0 = max(0, ix * DS - pad)
+            y0 = max(0, iy * DS - pad)
+            t_full = np.asarray(base_img, dtype=np.float32)
+            region = np.asarray(img_input, dtype=np.float32)[y0:y0 + t_full.shape[0] + pad * 2,
+                                                             x0:x0 + t_full.shape[1] + pad * 2]
+            if region.shape[0] < t_full.shape[0] or region.shape[1] < t_full.shape[1]:
+                return None
+            views_f = sliding_window_view(region, (t_full.shape[0], t_full.shape[1], t_full.shape[2]))
+            diffs_f = np.abs(views_f - t_full).mean(axis=(-3, -2, -1))
+            arg_f = int(diffs_f.argmin())
+            fy, fx, *_ = np.unravel_index(arg_f, diffs_f.shape)
+            fscore = float(diffs_f.flat[arg_f])
+            if fscore > thres:
+                return None
+            cx = x0 + fx + t_full.shape[1] // 2
+            cy = y0 + fy + t_full.shape[0] // 2
+            LOGGER.debug("Located template %s at (%d,%d), diff %.1f", tmp.name, cx, cy, fscore)
+            return (int(cx), int(cy))
+        except Exception as e:
+            LOGGER.error("Error locating template %s: %s", tmp.name, e, exc_info=True)
+            return None
