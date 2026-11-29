@@ -989,6 +989,10 @@ class Automation:
                 x,y = Positions.MODES[mode_idx]
                 for step in self.steps_randomized_move_click(x,y):
                     yield step
+            elif self.is_match_polling() and not on_menu:
+                # queued already (the client polls match status): skip the clicks
+                # entirely and fall through to the patient wait below
+                LOGGER.debug("Match polling while off-menu: queued, skip to waiting")
             else:
                 # timed out off the main menu: the daily event/activity page (活動)
                 # likely covers the menu on the first entry of the day. Locate its
@@ -1054,7 +1058,27 @@ class Automation:
                     for _ in range(2):
                         yield ActionStepDelay(random.uniform(0.3, 0.6))
                         yield ActionStepKey("Escape")
+                    yield ActionStepDelay(random.uniform(1.0, 1.5))
+                    res_rec, _ = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
+                    self._touch_task()
+                    if res_rec:
+                        LOGGER.debug("Main menu reached via dismissal recovery, restart the join chain")
+                        continue    # loop top re-detects the menu and restarts the chain
+                    # still off-menu (likely the room/mode page): re-click the mode
+                    # card to re-enter the matchmaking queue
+                    mode_idx = GAME_MODES.index(self.st.auto_join_mode)
+                    x,y = Positions.MODES[mode_idx]
+                    for step in self.steps_randomized_move_click(x,y):
+                        yield step
                     idle = 0
+
+    def note_match_poll(self):
+        """ bot_manager saw a fetchCurrentMatchInfo poll: the client is queued"""
+        self.last_match_poll_ts = time.time()
+
+    def is_match_polling(self) -> bool:
+        """ True while the client polls match status (waiting for players)"""
+        return time.time() - self.last_match_poll_ts < 90
 
     def _touch_task(self):
         """ refresh the running task's last_exe_time: slow generator code
