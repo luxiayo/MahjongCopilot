@@ -248,6 +248,7 @@ class AutomationTask:
         elif isinstance(step, ActionStepKey):
             self.executor.keyboard_press(step.key, True)
         elif isinstance(step, ActionStepDelay):
+            self.last_exe_time = time.time()   # refresh before sleeping: long delays must not look "stale" to the retry gate
             time.sleep(step.delay)
         else:
             raise NotImplementedError(f"Execution not implemented for step type {type(step)}")
@@ -266,6 +267,7 @@ class AutomationTask:
             msg = f"Start executing task: {self.name}, {self.desc}"
             LOGGER.debug(msg)
             for step in action_steps:
+                self.last_exe_time = time.time()   # refresh on every step fetch: generator code between steps (screenshots, locate) can take seconds
                 if self._stop_event.is_set():
                     LOGGER.debug("Cancel executing %s. Stop event set",self.name)
                     return                
